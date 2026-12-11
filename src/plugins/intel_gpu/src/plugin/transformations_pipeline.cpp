@@ -2142,6 +2142,13 @@ void TransformationsPipeline::apply(std::shared_ptr<ov::Model> func) {
                 // in a statically shaped model, e.g. a separate decode model, the activations would always be
                 // quantized. u2 has int8-activation kernels for prefill-sized batches only, so keep f16 there.
                 if (root->get_input_element_type(1) == ov::element::u2) {
+                    // Measured with grouped zero points only. A scalar one covers ternary weights (zero point 1), which TernOCL takes with f16 only.
+                    const bool grouped_zp =
+                        root->get_input_size() > 4 && root->get_input_partial_shape(4).is_static() && ov::shape_size(root->get_input_shape(4)) > 1;
+                    if (!grouped_zp) {
+                        GPU_DEBUG_TRACE << root->get_friendly_name() << "  dyn_quan is turned off: u2 weights without grouped zero points" << std::endl;
+                        return true;
+                    }
                     const auto& act_shape = root->get_input_partial_shape(0);
                     if (act_shape.is_static() && act_shape.size() >= 2) {
                         const auto rows = ov::shape_size(act_shape.to_shape()) / act_shape.to_shape().back();
@@ -2174,6 +2181,10 @@ void TransformationsPipeline::apply(std::shared_ptr<ov::Model> func) {
                 if (innermost_size < 32 || (innermost_size % (simd * 2) != 0)) {
                     GPU_DEBUG_TAGGED(TRACE, "dynquan") << root->get_friendly_name() << " turned off: K " << innermost_size
                                                        << " is smaller than 32 or not aligned to simd*2 (" << simd * 2 << ")" << std::endl;
+                    return true;
+                }
+                if (root->get_input_element_type(1) == ov::element::u2 && adj_group_size != std::numeric_limits<uint64_t>::max()) {
+                    GPU_DEBUG_TRACE << root->get_friendly_name() << "  dyn_quan is turned off: u2 int8 activations need per-token groups" << std::endl;
                     return true;
                 }
 
